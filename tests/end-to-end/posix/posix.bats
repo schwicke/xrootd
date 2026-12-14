@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 
 # The preload library of XrdPosix, which makes POSIX calls of a program work
-# with root:// URLs, through the helpers xrdposix-cat, xrdposix-statx and
-# xrdposix-unlink. Each
-# test has its own server.
+# with root:// URLs, through the helpers xrdposix-cat, xrdposix-statx,
+# xrdposix-unlink and xrdposix-writev. Each test has its own server.
 
 load ../setup/server.bash
 
@@ -20,6 +19,9 @@ if [[ -n "${LD_PRELOAD:-}" ]]; then
     }
     xrdposix-unlink() {
         LD_PRELOAD="libXrdPosixPreload.so:$LD_PRELOAD" command xrdposix-unlink "$@"
+    }
+    xrdposix-writev() {
+        LD_PRELOAD="libXrdPosixPreload.so:$LD_PRELOAD" command xrdposix-writev "$@"
     }
 fi
 
@@ -253,4 +255,15 @@ require_statx() {
     assert_output --partial 'Not a directory'
     [ -f "$SERVER_DATA/sub/remote.txt" ]
     [ -f vmp/sub ]
+}
+
+@test "writev to a root URL writes all segments, also empty ones" {
+    run -0 xrdposix-writev "$SERVER_URL//new.txt"
+    assert_output 14
+    [ "$(cat "$SERVER_DATA/new.txt")" = 'Hello, world.' ]
+}
+
+@test "writev to a root URL which is open for reading fails" {
+    run ! xrdposix-writev -r "$SERVER_URL//remote.txt"
+    [ "$(cat "$SERVER_DATA/remote.txt")" = 'This is a remote text file.' ]
 }
