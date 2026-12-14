@@ -716,11 +716,13 @@ int XrdPosix_Lstat(const char *path, struct stat *buf)
   if (myPath){
     return Xroot.Stat(myPath, buf);
   } else {
-#ifdef SYS_lstat
-    return syscall(SYS_lstat, path, buf);
+// Not every system has an lstat system call (aarch64 Linux has none), so
+// ask the C library
+//
+#if defined(__linux__) && defined(_STAT_VER)
+    return Xunix.Lstat64(_STAT_VER, path, (struct stat64 *)buf);
 #else
-    errno = ENOSYS;
-    return -1;
+    return Xunix.Lstat64(path, (struct stat64 *)buf);
 #endif
   }
 }
@@ -1088,12 +1090,12 @@ int XrdPosix_Stat(const char *path, struct stat *buf)
      int ret = Xroot.Stat(myPath, buf);
      return (ret);
    } else {
-     // not a root file
-#ifdef SYS_stat
-     return syscall(SYS_stat, path, buf);
+     // not a root file: not every system has a stat system call (aarch64
+     // Linux has none), so ask the C library
+#if defined(__linux__) && defined(_STAT_VER)
+     return Xunix.Stat64(_STAT_VER, path, (struct stat64 *)buf);
 #else
-     errno = ENOSYS;
-     return -1;
+     return Xunix.Stat64(path, (struct stat64 *)buf);
 #endif
    }
 }

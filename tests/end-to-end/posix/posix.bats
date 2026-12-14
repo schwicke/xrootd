@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
 # The preload library of XrdPosix, which makes POSIX calls of a program work
-# with root:// URLs, through the helpers xrdposix-cat and xrdposix-statx. Each
+# with root:// URLs, through the helpers xrdposix-cat, xrdposix-stat and
+# xrdposix-statx. Each
 # test has its own server.
 
 load ../setup/server.bash
@@ -13,6 +14,9 @@ load ../setup/server.bash
 if [[ -n "${LD_PRELOAD:-}" ]]; then
     xrdposix-cat() {
         LD_PRELOAD="libXrdPosixPreload.so:$LD_PRELOAD" command xrdposix-cat "$@"
+    }
+    xrdposix-stat() {
+        LD_PRELOAD="libXrdPosixPreload.so:$LD_PRELOAD" command xrdposix-stat "$@"
     }
     xrdposix-statx() {
         LD_PRELOAD="libXrdPosixPreload.so:$LD_PRELOAD" command xrdposix-statx "$@"
@@ -137,4 +141,44 @@ require_statx() {
 @test "statx -L of a link to a root URL succeeds" {
     require_statx
     run -0 xrdposix-statx -L local-to-remote.txt
+}
+
+# stat() and lstat() of local files go to the C library: aarch64 Linux, for
+# example, has no stat or lstat system call.
+@test "stat of a local file succeeds" {
+    run -0 xrdposix-stat local.txt
+    assert_output "regular $(wc -c < local.txt | tr -d ' ')"
+}
+
+@test "stat of a local directory succeeds" {
+    mkdir dir
+    run -0 xrdposix-stat dir
+    assert_output --regexp '^directory '
+}
+
+@test "stat of a local link to a local file follows it" {
+    ln -s local.txt local-to-local.txt
+    run -0 xrdposix-stat local-to-local.txt
+    assert_output "regular $(wc -c < local.txt | tr -d ' ')"
+}
+
+@test "stat of a local file which does not exist fails" {
+    run ! xrdposix-stat /this/does/not/exist.txt
+    assert_output --partial 'No such file or directory'
+}
+
+@test "lstat of a local file succeeds" {
+    run -0 xrdposix-stat -l local.txt
+    assert_output "regular $(wc -c < local.txt | tr -d ' ')"
+}
+
+@test "lstat of a local link does not follow it" {
+    ln -s local.txt local-to-local.txt
+    run -0 xrdposix-stat -l local-to-local.txt
+    assert_output --regexp '^link '
+}
+
+@test "stat of a root URL of a file succeeds" {
+    run -0 xrdposix-stat "$SERVER_URL//remote.txt"
+    assert_output "regular $(wc -c < "$SERVER_DATA/remote.txt" | tr -d ' ')"
 }
