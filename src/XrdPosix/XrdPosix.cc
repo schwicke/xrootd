@@ -158,6 +158,74 @@ static ssize_t XrdResolveLink(const char *path, char *resolved, size_t rsize)
 }
 
 /******************************************************************************/
+/*                     X r d R e s o l v e P a r e n t                        */
+/******************************************************************************/
+// Like XrdResolveLink, but resolve only the parent of the final component:
+// unlink(2) and lgetxattr(2) act on a link itself, never on its target. The
+// result is absolute when the parent resolves, so that a relative path or a
+// path through a linked directory still matches a virtual mount point.
+static ssize_t XrdResolveParent(const char *path, char *resolved, size_t rsize)
+{
+  if (!path || !*path) {
+    errno = (path ? ENOENT : EINVAL);
+    return -1;
+  }
+
+  // A trailing slash requires a directory and follows a link: resolve fully
+  //
+  if (path[strlen(path)-1] == '/')
+    return XrdResolveLink(path, resolved, rsize);
+
+  char dir[2049], base[2049], rdir[2049];
+  if (strlcpy(dir, path, sizeof(dir)) >= sizeof(dir)) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+
+  // Split into parent and final component
+  //
+  char *slash = strrchr(dir, '/');
+  if (!slash) {
+    strlcpy(base, dir, sizeof(base));
+    strcpy(dir, ".");
+  } else {
+    strlcpy(base, slash+1, sizeof(base));
+    if (slash == dir) dir[1] = 0;
+       else *slash = 0;
+  }
+
+  // The components "." and ".." are no links: resolve them fully
+  //
+  if (!strcmp(base, ".") || !strcmp(base, ".."))
+    return XrdResolveLink(path, resolved, rsize);
+
+  // Resolve the parent as the whole path would be resolved: a failure, e.g.
+  // ELOOP, fails the call. XrdResolveLink accepts a parent which only exists
+  // remotely; one which exists locally must be a directory.
+  //
+  if (XrdResolveLink(dir, rdir, sizeof(rdir)) < 0) return -1;
+
+  struct stat st;
+#if defined(__linux__) && defined(_STAT_VER)
+  int rc = Xunix.Stat64(_STAT_VER, rdir, (struct stat64 *)&st);
+#else
+  int rc = Xunix.Stat64(rdir, (struct stat64 *)&st);
+#endif
+  if (!rc && !S_ISDIR(st.st_mode)) {
+    errno = ENOTDIR;
+    return -1;
+  }
+
+  int len = snprintf(resolved, rsize, "%s%s%s", rdir,
+                     (strcmp(rdir, "/") ? "/" : ""), base);
+  if (len < 0 || (size_t)len >= rsize) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  return len;
+}
+
+/******************************************************************************/
 /*                       X r d P o s i x _ A c c e s s                        */
 /******************************************************************************/
 extern "C"
@@ -669,10 +737,14 @@ extern "C"
 {
 ssize_t XrdPosix_Lgetxattr (const char *path, const char *name, void *value, size_t size)
 {
+  // Make sure a path was passed
+  //
+  if (!path) {
+    errno = EINVAL;
+    return -1;
+  }
   char unref[2049];
-
-  ssize_t res=XrdResolveLink(path, unref, sizeof(unref));
-  if (res < 0) return res;
+  if (XrdResolveParent(path, unref, sizeof(unref)) < 0) return -1;
 
   if (XrootPath.URL(unref, 0, 0)) {errno = ENOTSUP; return -1;}
   return Xunix.Lgetxattr(path, name, value, size);
@@ -1234,8 +1306,23 @@ int XrdPosix_Unlink(const char *path)
    char *myPath, buff[2048];
    char unref[2049];
 
-   ssize_t res=XrdResolveLink(path, unref, sizeof(unref));
-   if (res < 0) return res;
+// A trailing slash requires a directory, which unlink never removes. A local
+// path goes to the system, which fails with its own error. A remote path fails
+// as on Linux, with EISDIR or ENOTDIR, and never removes the file.
+//
+   if (path && *path && path[strlen(path)-1] == '/') {
+      if (XrdResolveLink(path, unref, sizeof(unref)) < 0) return -1;
+      if (!(myPath = XrootPath.URL(unref, buff, sizeof(buff))))
+         return Xunix.Unlink(path);
+      struct stat st;
+      if (Xroot.Stat(myPath, &st)) return -1;
+      errno = (S_ISDIR(st.st_mode) ? EISDIR : ENOTDIR);
+      return -1;
+   }
+
+// Make the path absolute, but do not follow a link in its final component
+//
+   if (XrdResolveParent(path, unref, sizeof(unref)) < 0) return -1;
 
 // Return the result of a unlink of a Unix file
 //
